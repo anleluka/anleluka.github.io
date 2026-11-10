@@ -1136,11 +1136,9 @@ button { font: inherit; background: none; border: none; padding: 0; color: inher
 }
 .landing-project__media { display: none; }
 .landing-project__media img {
-  position: absolute;
-  inset: 0;
+  display: block;
   width: 100%;
-  height: 100%;
-  object-fit: cover;
+  height: auto; /* each thumbnail keeps its own proportions, nothing is cropped */
 }
 /* blue tint over the black-and-white photos */
 .landing-project__media::after {
@@ -1177,7 +1175,6 @@ button { font: inherit; background: none; border: none; padding: 0; color: inher
     left: 0;
     display: block;
     width: max(13rem, 18 * var(--lu));
-    aspect-ratio: 3 / 2;
     border: var(--landing-line);
     background: var(--color-accent); /* no light page showing through at the edges while it moves */
     overflow: hidden;
@@ -1258,6 +1255,7 @@ button { font: inherit; background: none; border: none; padding: 0; color: inher
   .landing-project__media {
     position: relative;
     display: block;
+    align-self: center;
   }
 
 }
