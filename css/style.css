@@ -2008,7 +2008,13 @@ button { font: inherit; background: none; border: none; padding: 0; color: inher
     width: calc(4 * var(--container-pad) - 20px);
     margin-left: calc(2 * var(--container-pad));
   }
-  .theme-kepka .kepka-material__image { grid-column: 4 / -1; }
+  /* the board's content starts at 39.8% of the image's width: shifted left so that it starts at the middle
+     of the page (5 * --container-pad - 10px); the empty white part on the left blends into the page */
+  .theme-kepka .kepka-material__image {
+    grid-column: 4 / -1;
+    margin-left: calc(var(--container-pad) - 10px - 0.398 * (5 * var(--container-pad) - 20px));
+    pointer-events: none; /* the white part lies over the text column; the text stays selectable */
+  }
   .kepka-text--left { margin-left: 0; } /* starts at the left edge, like the Final Concept columns */
   .kepka-columns { grid-template-columns: repeat(3, 1fr); row-gap: 0; }
   /* headings and texts share rows, so the texts start level even when a heading wraps */
