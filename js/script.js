@@ -2,7 +2,7 @@
   // No widows: the last two words of every text block are joined by a non-breaking space,
   // so a paragraph never ends with a single word on its own line.
   // Skipped when the two words together are too long (e-mail addresses, URLs) to fit on a phone.
-  var SELECTOR = 'p, li, dd, td, th, summary, .landing-project__desc, .alt-project__desc, .alt-intro, .footer__title, .up-rooms__text';
+  var SELECTOR = 'p, li, dd, td, th, summary, .landing-project__desc, .footer__title, .up-rooms__text';
   document.querySelectorAll(SELECTOR).forEach(function (el) {
     if (el.closest('.site-header, .footer__links, .footer__legal')) return;
     var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -125,7 +125,8 @@
 })();
 
 (function () {
-  // landing page: "Change Design" switches between the two designs and remembers the choice
+  // landing page: "Change Design" switches between the focus design (the default) and the classic one,
+  // and remembers the choice
   var buttons = document.querySelectorAll('[data-change-design]');
   if (!buttons.length) return;
   var root = document.documentElement;
@@ -133,264 +134,134 @@
   var FADE_MS = 350; // matches the opacity transition on .theme-landing main in css
   var busy = false;
 
-  function setDesign(alt) {
-    root.classList.toggle('design-alt', alt);
-    try { localStorage.setItem('landingDesign', alt ? 'alt' : ''); } catch (e) {}
+  function setDesign(focus) {
+    root.classList.toggle('design-focus', focus);
+    try { localStorage.setItem('landingDesign', focus ? 'focus' : 'classic'); } catch (e) {}
     window.scrollTo(0, 0);
-  }
-
-  function fadeTo(alt, done) {
-    root.classList.add('design-switching');
-    setTimeout(function () {
-      setDesign(alt);
-      setTimeout(function () {
-        root.classList.remove('design-switching');
-        if (done) done();
-      }, 30);
-    }, FADE_MS);
   }
 
   buttons.forEach(function (button) {
     button.addEventListener('click', function () {
       if (busy) return;
-      var toAlt = !root.classList.contains('design-alt');
-      var pattern = window.landingPattern;
-      if (reduceMotion || !pattern) {
-        setDesign(toAlt);
-        if (toAlt && pattern) pattern.show();
-        return;
-      }
+      var toFocus = !root.classList.contains('design-focus');
+      if (reduceMotion) { setDesign(toFocus); return; }
       busy = true;
-      // the text travels to its new place while the pattern unfolds / folds up at the same time
-      var patternMs = 0;
-      function update() {
-        setDesign(toAlt);
-        if (toAlt) pattern.show();
-        else patternMs = pattern.hide();
-      }
-      function finish() { setTimeout(function () { busy = false; }, patternMs); }
+      function finish() { busy = false; }
       if (document.startViewTransition) {
-        document.startViewTransition(update).finished.then(finish, finish);
+        // the text travels to its new place
+        document.startViewTransition(function () { setDesign(toFocus); }).finished.then(finish, finish);
       } else {
-        // no view transitions: the page fades instead of the text travelling
-        if (!toAlt) patternMs = pattern.hide();
-        fadeTo(toAlt, function () { if (toAlt) pattern.show(); finish(); });
+        // no view transitions: the page fades instead
+        root.classList.add('design-switching');
+        setTimeout(function () {
+          setDesign(toFocus);
+          setTimeout(function () { root.classList.remove('design-switching'); finish(); }, 30);
+        }, FADE_MS);
       }
     });
   });
 })();
 
 (function () {
-  // landing page, second design: generated pixel pattern.
-  // Desktop: the shape from the Figma frame (band along the top, column down the right edge,
-  // band along the bottom resting on the project list) framing the intro text.
-  // Phones: a looser pattern on the right half, around the text.
-  // Each cell's look comes from a hash of its position, so the pattern stays the same on reload.
-  var main = document.querySelector('.landing-alt');
-  var svg = document.querySelector('.alt-pattern');
-  if (!main || !svg) return;
+  // landing page, third design ("Focus"). Desktop: one large image for all projects stays in place
+  // (sticky) while the projects scroll past; it shows the active thumbnail of the project in view.
+  // Hovering or clicking a thumbnail, or scrolling it past the middle of the screen, makes it active;
+  // the index marks the row in view. Phones: swiping a project's strip updates its counter.
+  var main = document.querySelector('.landing-focus');
+  if (!main) return;
+  var phone = window.matchMedia('(max-width: 55.99em)');
+  var hasObserver = 'IntersectionObserver' in window;
+  var stage = main.querySelector('.focus-stage');
+  var stageImage = main.querySelector('[data-focus-stage-image]');
+  var stageCaption = main.querySelector('[data-focus-stage-caption]');
+  var projects = {}; // id -> { update }
+  var current = null; // id of the project the shared image shows
 
-  function hash(i, j, salt) {
-    var h = Math.imul(i, 374761393) + Math.imul(j, 668265263) + Math.imul(salt, 2246822519);
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-  }
-  function noise(x, y, salt) {
-    var i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j;
-    var u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
-    var a = hash(i, j, salt), b = hash(i + 1, j, salt), c = hash(i, j + 1, salt), d = hash(i + 1, j + 1, salt);
-    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
-  }
-  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  main.querySelectorAll('.focus-list [data-focus-project]').forEach(function (project) {
+    var thumbs = Array.prototype.slice.call(project.querySelectorAll('[data-focus-thumb]'));
+    var caption = project.querySelector('.focus-project__caption');
+    var indexEl = project.querySelector('[data-focus-index]');
+    var strip = project.querySelector('.focus-project__thumbs');
+    var active = 0;
+    if (!thumbs.length) return;
 
-  var STEPS = 20, STEP_MS = 40, CELL_FADE_MS = 250; // keep CELL_FADE_MS in sync with .alt-pattern g in css
+    // the shared image and caption: swapped in place, no animation
+    function update() {
+      var src = thumbs[active].querySelector('img').getAttribute('src');
+      if (stageImage.getAttribute('src') !== src) stageImage.setAttribute('src', src);
+      stageCaption.innerHTML = caption.innerHTML;
+    }
+    projects[project.id] = { update: update };
 
-  // depth of a point inside a rectangle, in cells (negative = outside)
-  function depth(x, y, r, cell) {
-    return Math.min(x - r.l, r.r - x, y - r.t, r.b - y) / cell;
-  }
+    function show(i) {
+      if (i === active) return;
+      active = i;
+      thumbs.forEach(function (t, k) { t.classList.toggle('is-active', k === i); });
+      if (indexEl) indexEl.textContent = String(i + 1).padStart(2, '0');
+      if (current === project.id) update();
+    }
 
-  function draw() {
-    if (!main.offsetParent) return; // the first design is showing
-    var mainRect = main.getBoundingClientRect();
-    var svgRect = svg.getBoundingClientRect();
-    var W = Math.round(mainRect.width);
-    var mobile = W < 700;
-    var cell = mobile ? 12 : Math.max(12, Math.round(W / 90));
-    var end = main.querySelector('[data-pattern-end]');
-    // reach 1px under the project list's top line, so no hairline gap shows between pattern and line
-    var H = Math.ceil((end ? end.getBoundingClientRect().top : mainRect.bottom) - svgRect.top) + 1;
-    if (H <= 0) return;
+    thumbs.forEach(function (thumb, i) {
+      thumb.addEventListener('mouseenter', function () { show(i); });
+      thumb.addEventListener('click', function () { show(i); });
+    });
 
-    var boxes = [];
-    main.querySelectorAll('[data-pattern-avoid]').forEach(function (el) {
-      var r = el.getBoundingClientRect();
-      boxes.push({
-        l: r.left - svgRect.left, r: r.right - svgRect.left, t: r.top - svgRect.top, b: r.bottom - svgRect.top,
-        circle: el.getAttribute('data-pattern-avoid') === 'circle' // round gap instead of a rectangle
+    // phones: the image nearest the strip's left edge (where swiping snaps to)
+    var ticking = false;
+    strip.addEventListener('scroll', function () {
+      if (!phone.matches || ticking) return;
+      ticking = true;
+      requestAnimationFrame(function () {
+        ticking = false;
+        // scrolled all the way: the last image can't reach the left edge, but it is the one in view
+        if (strip.scrollLeft >= strip.scrollWidth - strip.clientWidth - 2) { show(thumbs.length - 1); return; }
+        var best = 0, bestDist = Infinity;
+        thumbs.forEach(function (t, k) {
+          var dist = Math.abs(t.offsetLeft - strip.offsetLeft - strip.scrollLeft - parseFloat(getComputedStyle(strip).paddingLeft));
+          if (dist < bestDist) { bestDist = dist; best = k; }
+        });
+        show(best);
       });
+    }, { passive: true });
+
+    if (!hasObserver) return;
+    // desktop: the thumbnail crossing the middle of the screen
+    var vertical = new IntersectionObserver(function (entries) {
+      if (phone.matches) return;
+      entries.forEach(function (e) { if (e.isIntersecting) show(thumbs.indexOf(e.target)); });
+    }, { rootMargin: '-50% 0px -50% 0px' });
+    thumbs.forEach(function (t) { vertical.observe(t); });
+  });
+
+  // the shared image spans exactly the project rows, so it leaves together with the last project
+  if (stage) stage.style.gridRow = '1 / span ' + Object.keys(projects).length;
+
+  // the row in the middle of the screen: marked in the index, and shown in the shared image
+  var links = main.querySelectorAll('[data-focus-link]');
+  var byId = {};
+  links.forEach(function (link) { byId[link.getAttribute('href').slice(1)] = link; });
+  if (links.length) links[0].classList.add('is-active');
+  current = Object.keys(projects)[0] || null;
+  if (!hasObserver) return;
+  var rows = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (!e.isIntersecting) return;
+      links.forEach(function (link) { link.classList.remove('is-active'); });
+      if (byId[e.target.id]) byId[e.target.id].classList.add('is-active');
+      if (projects[e.target.id] && current !== e.target.id) {
+        current = e.target.id;
+        projects[current].update();
+      }
     });
-    var aside = main.querySelector('.alt-hero__aside');
-    var asideLeft = aside ? aside.getBoundingClientRect().left - svgRect.left : W / 2;
-
-    // desktop shape, measured from the 1440px Figma frame and scaled with the width
-    var s = W / 1440;
-    var shape = [
-      { l: Math.max(asideLeft + 90 * s, 0.5 * W), r: W + cell, t: -cell, b: 80 * s },   // band along the top
-      { l: 0.6 * W, r: 0.86 * W, t: -cell, b: 160 * s },                                 // its ragged lower edge
-      { l: 0.85 * W, r: W + cell, t: -cell, b: 550 * s },                                // column down the right
-      { l: 0.757 * W, r: 0.896 * W, t: H - 295 * s, b: H + 3 * cell },                   // block above the list (solid down to the line)
-      { l: asideLeft, r: 0.896 * W, t: H - 155 * s, b: H + 3 * cell }                    // band resting on the list (solid down to the line)
-    ];
-
-    function weight(x, y) {
-      var cx = x + cell / 2, cy = y + cell / 2;
-      var w = 0;
-      if (mobile) {
-        if (cx < W * 0.5) return 0;
-        var near = 0;
-        for (var k = 0; k < boxes.length; k++) {
-          var bx = boxes[k];
-          var dx = Math.max(bx.l - cx, 0, cx - bx.r), dy = Math.max(bx.t - cy, 0, cy - bx.b);
-          near = Math.max(near, 1 - Math.sqrt(dx * dx + dy * dy) / (cell * 7));
-        }
-        return clamp01(near) * clamp01((cx - W * 0.5) / (cell * 3));
-      }
-      for (var m = 0; m < shape.length; m++) {
-        w = Math.max(w, clamp01((depth(cx, cy, shape[m], cell) + 1.5) / 3)); // edges fray over ~3 cells
-      }
-      return w;
-    }
-
-    // cells are grouped into steps by their distance from the "Change Design" button,
-    // so the pattern can unfold out of the button and fold back into it
-    var btn = main.querySelector('.alt-change');
-    var br = btn ? btn.getBoundingClientRect() : null;
-    var ox = br ? (br.left + br.right) / 2 - svgRect.left : W;
-    var oy = br ? (br.top + br.bottom) / 2 - svgRect.top : 0;
-    var cells = [], maxDist = 1;
-    function square(x, y, c) { return 'M' + x + ' ' + y + 'h' + c + 'v' + c + 'h' + (-c) + 'Z'; }
-    for (var j = 0; j * cell < H; j++) { // the last row is clipped at H, so the pattern sits right on the line
-      for (var i = 0; i * cell < W; i++) {
-        var x = i * cell, y = j * cell, c = cell;
-        var w = weight(x, y);
-        if (w <= 0) continue;
-        // keep a clear margin around the text
-        var blocked = false;
-        for (var k = 0; k < boxes.length && !blocked; k++) {
-          var bx = boxes[k], g = cell * 0.75;
-          if (bx.circle) {
-            var rad = (bx.r - bx.l) / 2 + g;
-            var ccx = (bx.l + bx.r) / 2, ccy = (bx.t + bx.b) / 2;
-            var nx = Math.max(x, Math.min(ccx, x + c)), ny = Math.max(y, Math.min(ccy, y + c)); // nearest point of the cell
-            blocked = (nx - ccx) * (nx - ccx) + (ny - ccy) * (ny - ccy) < rad * rad;
-          } else {
-            blocked = x + c > bx.l - g && x < bx.r + g && y + c > bx.t - g && y < bx.b + g;
-          }
-        }
-        if (blocked) continue;
-        // frayed edges: cells drop out more often near the outline of the shape
-        if (hash(i, j, 2) > w * 1.15) continue;
-        var fill = '', stroke = '';
-
-        var n = noise(i / 5, j / 5, 1);        // large solid blocks
-        var t = noise(i / 2.5, j / 2.5, 7);    // finer texture
-        var pick = hash(i, j, 3);
-        var inner = w > 0.8;
-
-        if (inner && n > 0.66) {
-          // solid block, now and then with a white square punched out (as in the Figma pattern)
-          fill += square(x, y, c);
-          if (pick < 0.18) {
-            var hs = c * 0.3;
-            fill += 'M' + (x + hs) + ' ' + (y + hs) + 'v' + (c - 2 * hs) + 'h' + (c - 2 * hs) + 'v' + (2 * hs - c) + 'Z';
-          }
-        } else if (pick < 0.16 + 0.1 * t) {
-          fill += square(x, y, c);
-        } else if (pick < 0.44) {
-          var corner = Math.floor(hash(i, j, 4) * 4);
-          var pts = [[x, y], [x + c, y], [x + c, y + c], [x, y + c]];
-          pts.splice(corner, 1);
-          fill += 'M' + pts[0].join(' ') + 'L' + pts[1].join(' ') + 'L' + pts[2].join(' ') + 'Z';
-        } else if (pick < 0.56) {
-          var ds = c * 0.3;
-          fill += 'M' + (x + ds) + ' ' + (y + ds) + 'h' + (c - 2 * ds) + 'v' + (c - 2 * ds) + 'h' + (2 * ds - c) + 'Z';
-          if (hash(i, j, 5) < 0.4) stroke += square(x + 0.5, y + 0.5, c - 1);
-        } else if (pick < 0.66) {
-          var mid = c / 2;
-          if (hash(i, j, 6) < 0.5) {
-            fill += 'M' + x + ' ' + y + 'L' + (x + mid) + ' ' + (y + mid) + 'L' + x + ' ' + (y + c) + 'Z' +
-                    'M' + (x + c) + ' ' + y + 'L' + (x + mid) + ' ' + (y + mid) + 'L' + (x + c) + ' ' + (y + c) + 'Z';
-          } else {
-            fill += 'M' + x + ' ' + y + 'L' + (x + mid) + ' ' + (y + mid) + 'L' + (x + c) + ' ' + y + 'Z' +
-                    'M' + x + ' ' + (y + c) + 'L' + (x + mid) + ' ' + (y + mid) + 'L' + (x + c) + ' ' + (y + c) + 'Z';
-          }
-        } else {
-          // the thin outlined grid cells
-          stroke += square(x + 0.5, y + 0.5, c - 1);
-        }
-        var dist = Math.hypot(x + c / 2 - ox, y + c / 2 - oy);
-        maxDist = Math.max(maxDist, dist);
-        cells.push({ d: dist, jitter: hash(i, j, 8) - 0.5, fill: fill, stroke: stroke });
-      }
-    }
-    // spread the cells over all steps, nearest to the button first
-    var fills = [], strokes = [];
-    for (var st = 0; st < STEPS; st++) { fills.push(''); strokes.push(''); }
-    cells.forEach(function (cl) {
-      var step = Math.min(STEPS - 1, Math.max(0, Math.round(cl.d / maxDist * (STEPS - 1) + cl.jitter * 2)));
-      fills[step] += cl.fill;
-      strokes[step] += cl.stroke;
-    });
-    svg.setAttribute('width', W);
-    svg.setAttribute('height', H);
-    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
-    var groups = '';
-    for (var g = 0; g < STEPS; g++) {
-      if (!fills[g] && !strokes[g]) continue;
-      groups += '<g style="--d-in:' + g * STEP_MS + 'ms;--d-out:' + (STEPS - 1 - g) * STEP_MS + 'ms">' +
-        '<path fill="#1D13FF" fill-rule="evenodd" d="' + fills[g] + '"/>' +
-        '<path fill="none" stroke="#1D13FF" stroke-width="1" d="' + strokes[g] + '"/></g>';
-    }
-    svg.innerHTML = groups;
-  }
-
-  // redraws (resize, fonts loaded) replace the pattern in place without replaying the animation
-  function redraw() {
-    var shown = svg.classList.contains('is-shown');
-    if (shown) svg.classList.add('is-static');
-    draw();
-    if (shown) setTimeout(function () { svg.classList.remove('is-static'); }, 50);
-  }
-  function show() {
-    draw();
-    svg.getBoundingClientRect(); // start from the hidden state so the cells animate in
-    svg.classList.add('is-shown');
-  }
-  // folds the pattern back up; returns how long that takes
-  function hide() {
-    svg.classList.remove('is-shown');
-    return STEPS * STEP_MS + CELL_FADE_MS;
-  }
-  window.landingPattern = { show: show, hide: hide };
-
-  var timer;
-  window.addEventListener('resize', function () { clearTimeout(timer); timer = setTimeout(redraw, 120); });
-  // the second design is active on load: unfold the pattern. If a page transition is running,
-  // its text is still scrambling (and changing width), so wait until the text has settled.
-  setTimeout(function () {
-    if (!main.offsetParent) return;
-    if (window.pageTransitionRunning) document.addEventListener('pagetransitionend', show, { once: true });
-    else show();
-  }, 0);
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(redraw);
+  }, { rootMargin: '-45% 0px -55% 0px' });
+  main.querySelectorAll('[data-focus-project]').forEach(function (p) { rows.observe(p); });
 })();
 
 (function () {
   // Moving between project pages (and About me), and between them and the landing page:
   // the colours glide from the old page's to the new one's, and the big title and subtitle
   // scramble from the old text into the new.
-  var PROJECTS = ['entangled-in-democracy.html', 'mumuth.html', 'c2c2.html', 'saxxella.html', 'under-pressure.html', 'about.html'];
+  var PROJECTS = ['entangled-in-democracy.html', 'mumuth.html', 'c2c2.html', 'saxxella.html', 'under-pressure.html', 'kepka.html', 'about.html'];
   var KEY = 'projectSwitch';
   var VARS = ['--gradient-rgb', '--gradient-mid-rgb', '--gradient-soft-rgb', '--color-accent', '--color-accent-2'];
   var COLOR_MS = 1600, TEXT_MS = 1200, FLICKER_MS = 55; // FLICKER_MS: how long each random character stays
@@ -400,10 +271,10 @@
   var isLanding = here === 'index.html';
   if (PROJECTS.indexOf(here) === -1 && !isLanding) return;
   var body = document.body;
-  // landing page: "Digital meets space." in whichever of its two designs is showing
+  // landing page: "Designing Spaces People Remember" in whichever of its two designs is showing
   var titleLines = isLanding
-    ? document.querySelectorAll(document.documentElement.classList.contains('design-alt') ? '.alt-title__line' : '.landing-claim__word')
-    : document.querySelectorAll('.hero__title-line, .about-intro__word'); // About me: "Digital Meets Space"
+    ? document.querySelectorAll(document.documentElement.classList.contains('design-focus') ? '.focus-claim__word' : '.landing-claim__word')
+    : document.querySelectorAll('.hero__title-line, .about-intro__word'); // About me: "Designing Spaces People Remember"
   var subLines = document.querySelectorAll('.hero__subtitle-line');
   function texts(list) { return Array.prototype.map.call(list, function (el) { return el.textContent; }); }
 
@@ -459,7 +330,7 @@
     return Array.prototype.map.call(list, function (el, i) {
       var target = el.textContent, before = old[i] || '';
       el.parentNode.setAttribute('aria-label', texts(list).join(' '));
-      // lowercase text (e.g. the landing page's "Digital meets space.") flickers through lowercase letters
+      // lowercase text (e.g. the landing page's claim) flickers through lowercase letters
       if (/[a-z]/.test(target) && !/[A-Z]{2}/.test(getComputedStyle(el).textTransform === 'uppercase' ? 'XX' : target)) glyphs = LOWER;
       // html: original markup, restored afterwards so line breaks inside the title (e.g. Under / Pressure) survive
       return { el: el, html: el.innerHTML, target: target, before: before, len: Math.max(target.length, before.length), glyphs: glyphs };
@@ -512,7 +383,7 @@
     if (tc < 1 || tt < 1) { requestAnimationFrame(frame); return; }
     VARS.forEach(function (v) { body.style.removeProperty(v); });
     jobs.forEach(function (job) { if (job.node) job.node.nodeValue = job.target; else job.el.innerHTML = job.html; });
-    window.pageTransitionRunning = false; // text is final now; the landing pattern can measure it
+    window.pageTransitionRunning = false; // text is final now
     document.dispatchEvent(new Event('pagetransitionend'));
   }
   requestAnimationFrame(frame);
